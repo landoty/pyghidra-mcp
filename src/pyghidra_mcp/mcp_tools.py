@@ -6,6 +6,9 @@ This module contains all MCP tool implementations with centralized error handlin
 
 import functools
 import logging
+import os
+import re
+from pathlib import Path
 
 from mcp.server.fastmcp import Context
 from mcp.shared.exceptions import McpError
@@ -20,10 +23,14 @@ from pyghidra_mcp.models import (
     CodeSearchResults,
     CrossReferenceInfos,
     DecompiledFunction,
+    DisassembledFunction,
     ExportInfos,
+    GhidraScriptInfo,
+    GhidraScriptSearchResults,
     ImportInfos,
     ProgramInfo,
     ProgramInfos,
+    ScriptResult,
     SearchMode,
     StringSearchResults,
     SymbolSearchResults,
@@ -421,3 +428,127 @@ def import_binary(binary_path: str, ctx: Context) -> str:
         f"Importing {binary_path} in the background."
         "When ready, it will appear analyzed in binary list."
     )
+
+
+@mcp_error_handler
+def disassemble_function(
+    binary_name: str, name_or_address: str, ctx: Context, max_instructions: int = 1000
+) -> DisassembledFunction:
+    """Disassembles a function and returns its full assembly listing.
+
+    Returns each instruction's address, mnemonic, operands, raw bytes, and any
+    inline EOL comment. Useful for low-level analysis that complements decompilation,
+    such as identifying calling conventions, inspecting shellcode, or verifying
+    compiler output.
+
+    Args:
+        binary_name: The name of the binary containing the function.
+        name_or_address: The name or address of the function to disassemble.
+        max_instructions: Maximum number of instructions to return (default: 1000).
+    """
+    pyghidra_context: PyGhidraContext = ctx.request_context.lifespan_context
+    program_info = pyghidra_context.get_program_info(binary_name)
+    tools = GhidraTools(program_info)
+    return tools.disassemble_function(name_or_address, max_instructions)
+
+
+def _parse_ghidra_script_header(script_path: Path) -> GhidraScriptInfo:
+    """Extract metadata from a Ghidra script's header comments."""
+    description = ""
+    category = None
+    author = None
+
+    try:
+        with script_path.open(encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if not line.startswith("#"):
+                    break
+                content = line.lstrip("#").strip()
+                if content.startswith("@category"):
+                    category = content[len("@category") :].strip()
+                elif content.startswith("@author"):
+                    author = content[len("@author") :].strip()
+                elif content and not content.startswith("@") and not description:
+                    description = content
+    except Exception:
+        pass
+
+    return GhidraScriptInfo(
+        name=script_path.name,
+        path=str(script_path),
+        description=description,
+        category=category,
+        author=author,
+    )
+
+
+@mcp_error_handler
+def search_ghidra_scripts(
+    ctx: Context,
+    query: str = ".*",
+    limit: int = 25,
+) -> GhidraScriptSearchResults:
+    """Searches available Ghidra Python scripts by name or description using a regex pattern.
+
+    Scans all built-in Ghidra script directories (located via GHIDRA_INSTALL_DIR) and
+    returns matching scripts with their full path and metadata. Use this to discover
+    scripts before calling run_ghidra_script with a script_path.
+
+    Args:
+        query: Regex pattern matched against script filename and description (default: .* = all).
+        limit: Maximum number of results to return (default: 25).
+    """
+    ghidra_dir = os.environ.get("GHIDRA_INSTALL_DIR", "")
+    if not ghidra_dir:
+        raise ValueError("GHIDRA_INSTALL_DIR environment variable is not set.")
+
+    pattern = re.compile(query, re.IGNORECASE)
+    results: list[GhidraScriptInfo] = []
+
+    for scripts_dir in sorted(Path(ghidra_dir).rglob("ghidra_scripts")):
+        if not scripts_dir.is_dir():
+            continue
+        for script_file in sorted(scripts_dir.glob("*.py")):
+            if len(results) >= limit:
+                break
+            info = _parse_ghidra_script_header(script_file)
+            if pattern.search(info.name) or pattern.search(info.description):
+                results.append(info)
+        if len(results) >= limit:
+            break
+
+    return GhidraScriptSearchResults(scripts=results, query=query, total=len(results))
+
+
+@mcp_error_handler
+def run_ghidra_script(
+    binary_name: str,
+    ctx: Context,
+    script_code: str | None = None,
+    script_path: str | None = None,
+) -> ScriptResult:
+    """Executes a Python script in the Ghidra JVM context for the specified binary.
+
+    The script has access to these pre-bound variables:
+    - currentProgram / program: the loaded Ghidra Program object
+    - flat_api: FlatProgramAPI instance for the binary
+    - monitor: ConsoleTaskMonitor
+    - println: alias for print
+
+    Stdout is captured and returned in the output field. If the script raises
+    an exception, it is caught and returned in the error field rather than
+    propagating — allowing partial output to still be returned.
+
+    Either script_code (inline Python) or script_path (path to a .py file on disk,
+    e.g. from search_ghidra_scripts) must be provided.
+
+    Args:
+        binary_name: The name of the binary to run the script against.
+        script_code: Inline Python code to execute.
+        script_path: Path to a Python script file on disk.
+    """
+    pyghidra_context: PyGhidraContext = ctx.request_context.lifespan_context
+    program_info = pyghidra_context.get_program_info(binary_name)
+    tools = GhidraTools(program_info)
+    return tools.run_ghidra_script(script_code=script_code, script_path=script_path)

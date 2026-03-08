@@ -19,8 +19,11 @@ from pyghidra_mcp.models import (
     CodeSearchResults,
     CrossReferenceInfo,
     DecompiledFunction,
+    DisassembledFunction,
+    DisassembledInstruction,
     ExportInfo,
     ImportInfo,
+    ScriptResult,
     SearchMode,
     StringInfo,
     StringSearchResult,
@@ -658,6 +661,93 @@ class GhidraTools:
             address=str(addr),
             size=len(data),
             data=data.hex(),
+        )
+
+    @handle_exceptions
+    def disassemble_function(
+        self, name_or_address: str, max_instructions: int = 1000
+    ) -> DisassembledFunction:
+        """Disassembles a function and returns its assembly listing."""
+        from ghidra.program.model.listing import CodeUnit
+
+        func = self.find_function(name_or_address)
+        listing = self.program.getListing()
+        address_set = func.getBody()
+
+        instructions = []
+        for instr in listing.getInstructions(address_set, True):
+            if len(instructions) >= max_instructions:
+                break
+
+            num_ops = instr.getNumOperands()
+            operands = ", ".join(
+                str(instr.getDefaultOperandRepresentation(i)) for i in range(num_ops)
+            )
+
+            raw = instr.getBytes()
+            hex_bytes = " ".join(f"{b & 0xFF:02x}" for b in raw)
+
+            comment = listing.getComment(CodeUnit.EOL_COMMENT, instr.getAddress())
+
+            instructions.append(
+                DisassembledInstruction(
+                    address=str(instr.getAddress()),
+                    mnemonic=str(instr.getMnemonicString()),
+                    operands=operands,
+                    bytes=hex_bytes,
+                    comment=str(comment) if comment else None,
+                )
+            )
+
+        return DisassembledFunction(
+            name=func.getSymbol().getName(True),
+            entry_point=str(func.getEntryPoint()),
+            instruction_count=len(instructions),
+            instructions=instructions,
+        )
+
+    @handle_exceptions
+    def run_ghidra_script(
+        self,
+        script_code: str | None = None,
+        script_path: str | None = None,
+    ) -> ScriptResult:
+        """Executes a Python script in the Ghidra JVM context."""
+        import io
+        import sys
+
+        from ghidra.util.task import ConsoleTaskMonitor
+
+        if script_path and not script_code:
+            with open(script_path) as f:
+                script_code = f.read()
+
+        if not script_code:
+            raise ValueError("Either script_code or script_path must be provided.")
+
+        local_vars = {
+            "currentProgram": self.program,
+            "program": self.program,
+            "flat_api": self.program_info.flat_api,
+            "monitor": ConsoleTaskMonitor(),
+            "println": print,
+        }
+
+        captured_stdout = io.StringIO()
+        error_msg = None
+        old_stdout = sys.stdout
+        sys.stdout = captured_stdout
+        try:
+            exec(script_code, local_vars)  # noqa: RUF100
+        except Exception as e:
+            error_msg = str(e)
+        finally:
+            sys.stdout = old_stdout
+
+        return ScriptResult(
+            binary_name=self.program_info.name,
+            output=captured_stdout.getvalue(),
+            error=error_msg,
         )
 
     @handle_exceptions

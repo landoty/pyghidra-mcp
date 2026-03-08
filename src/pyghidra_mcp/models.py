@@ -210,3 +210,52 @@ class CallGraphResult(BaseModel):
     )
     graph: str = Field(..., description="The MermaidJS markdown string for the call graph.")
     mermaid_url: str = Field(..., description="The MermaidJS image url")
+
+
+class DisassembledInstruction(BaseModel):
+    """Represents a single disassembled instruction."""
+
+    address: str = Field(..., description="The address of the instruction.")
+    mnemonic: str = Field(..., description="The instruction mnemonic (e.g. PUSH, MOV, CALL).")
+    operands: str = Field(..., description="The instruction operands as a formatted string.")
+    bytes: str = Field(..., description="Raw instruction bytes as a hex string (e.g. '55 48 89').")
+    comment: str | None = Field(None, description="EOL comment at this address, if any.")
+
+
+class DisassembledFunction(BaseModel):
+    """Represents the disassembly listing of a function."""
+
+    name: str = Field(..., description="The fully-qualified name of the function.")
+    entry_point: str = Field(..., description="The entry point address of the function.")
+    instruction_count: int = Field(..., description="The total number of instructions returned.")
+    instructions: list[DisassembledInstruction] = Field(
+        ..., description="The list of disassembled instructions."
+    )
+
+
+class GhidraScriptInfo(BaseModel):
+    """Metadata for a single Ghidra Python script."""
+
+    name: str = Field(..., description="The script filename (e.g. 'RecoverClassesFromRTTI.py').")
+    path: str = Field(..., description="The full absolute path to the script on disk.")
+    description: str = Field(..., description="Description extracted from the script header.")
+    category: str | None = Field(None, description="Script category from @category header tag.")
+    author: str | None = Field(None, description="Script author from @author header tag.")
+
+
+class GhidraScriptSearchResults(BaseModel):
+    """A container for Ghidra script search results."""
+
+    scripts: list[GhidraScriptInfo] = Field(..., description="The list of matching scripts.")
+    query: str = Field(..., description="The regex query used for the search.")
+    total: int = Field(..., description="The total number of matching scripts returned.")
+
+
+class ScriptResult(BaseModel):
+    """Represents the result of running a Ghidra script."""
+
+    binary_name: str = Field(..., description="The name of the binary the script ran against.")
+    output: str = Field(..., description="Captured stdout output from the script.")
+    error: str | None = Field(
+        None, description="Exception message if the script raised an error, otherwise None."
+    )

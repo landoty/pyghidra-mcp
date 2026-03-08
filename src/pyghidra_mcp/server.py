@@ -56,6 +56,9 @@ mcp.tool()(mcp_tools.search_strings)
 mcp.tool()(mcp_tools.read_bytes)
 mcp.tool()(mcp_tools.gen_callgraph)
 mcp.tool()(mcp_tools.import_binary)
+mcp.tool()(mcp_tools.disassemble_function)
+mcp.tool()(mcp_tools.search_ghidra_scripts)
+mcp.tool()(mcp_tools.run_ghidra_script)
 
 
 def init_pyghidra_context(

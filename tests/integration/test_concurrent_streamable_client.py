@@ -17,9 +17,12 @@ from pyghidra_mcp.models import (
     CodeSearchResults,
     CrossReferenceInfos,
     DecompiledFunction,
+    DisassembledFunction,
     ExportInfos,
+    GhidraScriptSearchResults,
     ImportInfos,
     ProgramInfos,
+    ScriptResult,
     StringSearchResults,
     SymbolSearchResults,
 )
@@ -141,6 +144,18 @@ async def invoke_tool_concurrently(server_binary_path):
                 session.call_tool(
                     "gen_callgraph", {"binary_name": binary_name, "function_name": "main"}
                 ),
+                session.call_tool(
+                    "disassemble_function",
+                    {"binary_name": binary_name, "name_or_address": "main"},
+                ),
+                session.call_tool("search_ghidra_scripts", {"query": ".*", "limit": 5}),
+                session.call_tool(
+                    "run_ghidra_script",
+                    {
+                        "binary_name": binary_name,
+                        "script_code": "print(currentProgram.getName())",
+                    },
+                ),
             ]
 
             responses = await asyncio.gather(*tasks)
@@ -160,7 +175,7 @@ async def test_concurrent_streamable_client_invocations(streamable_server):
     assert len(results) == num_clients
 
     for client_responses in results:
-        assert len(client_responses) == 12
+        assert len(client_responses) == 15
 
         # Decompiled function
         decompiled_func_result = json.loads(client_responses[0].content[0].text)
@@ -251,6 +266,26 @@ async def test_concurrent_streamable_client_invocations(streamable_server):
         assert len(call_graph.graph) > 0
         assert "main" in call_graph.function_name
         assert "_start" in call_graph.graph
+
+        # Disassemble function
+        disasm_result = json.loads(client_responses[12].content[0].text)
+        disasm = DisassembledFunction(**disasm_result)
+        assert "main" in disasm.name
+        assert disasm.instruction_count > 0
+        assert len(disasm.instructions) == disasm.instruction_count
+        assert disasm.instructions[0].mnemonic != ""
+
+        # Search ghidra scripts
+        scripts_result = json.loads(client_responses[13].content[0].text)
+        scripts = GhidraScriptSearchResults(**scripts_result)
+        assert scripts.total > 0
+        assert len(scripts.scripts) > 0
+
+        # Run ghidra script
+        run_result = json.loads(client_responses[14].content[0].text)
+        script_result = ScriptResult(**run_result)
+        assert script_result.error is None
+        assert script_result.output.strip() != ""
 
         # Delete binary
         # This test is omitted due to complexity in concurrent scenarios
